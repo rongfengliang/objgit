@@ -1,0 +1,15 @@
+title: objgit
+subtitle: Git backed by object storage
+ignore:
+  - plans/**
+  - superpowers/**
+  - reference/**
+favicon: static/objgit-mark.svg
+llms:
+  header: >-
+    Objgit is a git server that is backed by [Tigris](https://www.tigrisdata.com), globally distributed object storage.
+
+    For questions about Tigris, reference these files:
+
+    * https://www.tigrisdata.com/llms.txt
+    * https://www.tigrisdata.com/docs/llms.txt
