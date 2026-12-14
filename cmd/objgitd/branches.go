@@ -206,6 +206,7 @@ func (d *daemon) authorizeAPI(w http.ResponseWriter, r *http.Request, ref repofs
 		Operation: op,
 		Cred:      cred,
 		Transport: "http",
+		Header:    r.Header,
 	})
 	switch decision {
 	case auth.Allow:

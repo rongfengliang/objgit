@@ -72,6 +72,13 @@ var (
 		Buckets:   prometheus.DefBuckets,
 	}, []string{"transport"})
 
+	authRemoteFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Subsystem: "auth",
+		Name:      "remote_failures_total",
+		Help:      "HTTP authorization calls that failed closed, by reason (transport, timeout, canceled, status, encode, request).",
+	}, []string{"reason"})
+
 	hookRuns = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
 		Subsystem: "hook",
@@ -304,6 +311,13 @@ func ObserveAuth(transport string, op auth.Operation, d auth.Decision, start tim
 
 func operationLabel(op auth.Operation) string {
 	return op.String()
+}
+
+// ObserveAuthRemoteFailure records one HTTP authorization call that failed
+// closed. reason is "transport", "timeout", "canceled", "status", "encode", or
+// "request"; the decision it produced is already counted by ObserveAuth.
+func ObserveAuthRemoteFailure(reason string) {
+	authRemoteFailures.WithLabelValues(reason).Inc()
 }
 
 func decisionLabel(d auth.Decision) string {

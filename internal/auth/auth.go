@@ -2,6 +2,8 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
+	"net/http"
 
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -45,9 +47,29 @@ type PublicKey struct{ Key gossh.PublicKey }
 // user store.
 type BasicAuth struct{ Username, Password string }
 
+// Bearer is an HTTP Authorization: Bearer credential, which is how a token is
+// sent outside git's own Basic-only prompt.
+type Bearer struct{ Token string }
+
 func (Anonymous) isCredential() {}
 func (PublicKey) isCredential() {}
 func (BasicAuth) isCredential() {}
+func (Bearer) isCredential()    {}
+
+// AuthorizationHeader renders a credential as the value of an HTTP
+// Authorization header, for authorizers that relay it upstream instead of
+// interpreting it. ok is false when the scheme has no HTTP form, which is the
+// case for an SSH public key and for no credential at all.
+func AuthorizationHeader(cred Credential) (string, bool) {
+	switch c := cred.(type) {
+	case BasicAuth:
+		return "Basic " + base64.StdEncoding.EncodeToString([]byte(c.Username+":"+c.Password)), true
+	case Bearer:
+		return "Bearer " + c.Token, true
+	default:
+		return "", false
+	}
+}
 
 // Request is a transport-neutral authorization request.
 type Request struct {
@@ -55,6 +77,11 @@ type Request struct {
 	Operation Operation
 	Cred      Credential
 	Transport string // "git", "ssh", "http" — for policy/logging
+	// Header holds the client's HTTP request headers, or nil on a transport
+	// that has none. It exists so an Authorizer can relay context the
+	// credential alone does not carry, such as a cookie from an SSO gateway
+	// or X-Forwarded-For. An Authorizer must treat it as read-only.
+	Header http.Header
 }
 
 // Decision is the outcome. Unauthenticated is the seam that lets HTTP issue a
@@ -110,4 +137,29 @@ func (a AllowAnonymous) Authorize(_ context.Context, req Request) Decision {
 	default:
 		return Deny
 	}
+}
+
+// Chain tries its authorizers in order and returns the first decision that is
+// not Unauthenticated. Unauthenticated is the only value that means "this
+// authorizer cannot decide", so it is the one that falls through: a local
+// credential store that does not know an SSH key passes the request to an
+// endpoint that might.
+//
+// The order matters. A Deny from an authorizer that recognized the identity is
+// final, which is what stops a local "this user has no access" from being
+// overruled by a remote "the credential is unknown to me".
+type Chain []Authorizer
+
+var _ Authorizer = Chain(nil)
+
+func (c Chain) Authorize(ctx context.Context, req Request) Decision {
+	for _, a := range c {
+		if a == nil {
+			continue
+		}
+		if d := a.Authorize(ctx, req); d != Unauthenticated {
+			return d
+		}
+	}
+	return Unauthenticated
 }

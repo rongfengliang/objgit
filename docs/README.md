@@ -20,7 +20,7 @@ Notable features:
 - [Git LFS](/usage/lfs) with presigned transfers, so large files move straight between the client and Tigris instead of through the daemon. LFS object bytes are deduplicated across every repository in the bucket.
 - EROFS snapshots per tree (including LFS pointer resolution).
 - basic prometheus metrics.
-- no authentication whatsoever, if this ends up being actually useful then authentication will be implemented.
+- [optional authorization](/usage/authz): clients use standard HTTP Basic or a GitHub-style token, and objgitd forwards the credential to your own HTTP service (or checks a local file of bcrypt users and hashed tokens); without either the daemon stays fully permissive.
 - [webhooks](/usage/webhooks) on a per-repository basis.
 
 ## Roadmap

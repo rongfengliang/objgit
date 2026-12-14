@@ -28,6 +28,7 @@ The package exposes thin helpers, so no call site carries label plumbing:
 | `ObserveGitOp`         | One git operation.               |
 | `TrackInFlight`        | Returns a deferred decrement.    |
 | `ObserveAuth`          | Maps the `auth` enums to labels. |
+| `ObserveAuthRemoteFailure` | One HTTP authorizer call that failed closed. |
 | `ObserveHook`          | One hook run.                    |
 | `ObserveWebhook`       | One push webhook event.          |
 | `ReposCreated`         | A new repository.                |

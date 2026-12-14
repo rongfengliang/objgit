@@ -25,6 +25,8 @@ import (
 	"github.com/tigrisdata/objgit"
 	"github.com/tigrisdata/objgit/internal"
 	"github.com/tigrisdata/objgit/internal/auth"
+	"github.com/tigrisdata/objgit/internal/basicauth"
+	"github.com/tigrisdata/objgit/internal/httpauthz"
 	"github.com/tigrisdata/objgit/internal/kube"
 	"github.com/tigrisdata/objgit/internal/lfs"
 	"github.com/tigrisdata/objgit/internal/metrics"
@@ -45,6 +47,13 @@ var (
 	bucket      = flag.String("bucket", "", "bucket holding daemon system state and every repository (one bucket, key-prefixed per repo); it must already exist")
 	allowPush   = flag.Bool("allow-push", false, "allow unauthenticated git-receive-pack (push) requests")
 	slogLevel   = flag.String("slog-level", "INFO", "log level (DEBUG, INFO, WARN, ERROR)")
+
+	authCredentials = flag.String("auth-credentials", "", "optional JSON file of bcrypt users and hashed personal access tokens, verified locally; leave it empty to let -auth-url verify HTTP Basic credentials instead. Setting either flag turns -allow-push off")
+	authURL         = flag.String("auth-url", "", "HTTP endpoint that decides every authorization request; empty keeps the built-in permissive authorizer (read and admin for everyone, write only under -allow-push). Must be HTTPS, or HTTP to a loopback host")
+	authMode        = flag.String("auth-mode", string(httpauthz.ModeRelay), "how a credential reaches -auth-url: relay forwards the client's own Authorization header (standard HTTP Basic or Bearer, so any Basic-protected service works), json sends it in a JSON body for a policy endpoint")
+	authForward     = flag.String("auth-forward-headers", "", "comma-separated client headers the relay mode also sends to -auth-url, such as Cookie,X-Forwarded-For; empty forwards every header except hop-by-hop ones and objgit's own, and the value none forwards only the credential")
+	authToken       = flag.String("auth-token", "", "token that authenticates objgitd to -auth-url; relay mode sends it as X-Objgit-Service-Token, json mode as a bearer credential. Prefer AUTH_TOKEN so it does not show up in the process list")
+	authTimeout     = flag.Duration("auth-timeout", httpauthz.DefaultTimeout, "wall-clock limit for one -auth-url call; a call that times out or fails denies the request")
 
 	s3Endpoint        = flag.String("s3-endpoint", "", "S3-compatible endpoint, such as http://127.0.0.1:9000 for MinIO; empty uses the storage-go default (Tigris at https://t3.storage.dev)")
 	s3Region          = flag.String("s3-region", "", "region used for SigV4 signing; empty uses the storage-go default (auto), MinIO usually needs us-east-1 or its MINIO_REGION")
@@ -91,6 +100,90 @@ var (
 type tigrisBase struct{ s *tigris.Storer }
 
 func (b tigrisBase) Scoped(prefix string) storage.Storer { return b.s.Scoped(prefix) }
+
+// authOptions is the configuration one daemon's authorization needs. It is a
+// struct so tests can describe a deployment without touching the flag globals.
+type authOptions struct {
+	// credentialsFile holds bcrypt users and hashed personal access tokens.
+	// Empty disables local Basic authentication.
+	credentialsFile string
+	// url is the remote decision endpoint. Empty disables it.
+	url  string
+	mode httpauthz.Mode
+	// forwardHeaders restricts the relayed headers; nil keeps the default set.
+	forwardHeaders []string
+	token          string
+	timeout        time.Duration
+	// allowPush configures the built-in permissive authorizer, and only that.
+	allowPush bool
+}
+
+// buildAuthorizer returns the one Authorizer every transport shares.
+//
+// No credentials file and no URL keeps the permissive default. Either one on
+// its own is the whole authorizer. Both together become a Chain: a client
+// whose Basic password or token the local file knows is decided locally, and
+// an SSH key (or an unknown HTTP credential) falls through to the endpoint.
+func buildAuthorizer(opts authOptions) (auth.Authorizer, error) {
+	if opts.credentialsFile == "" && opts.url == "" {
+		if opts.token != "" {
+			slog.Warn("-auth-token is set but -auth-url is empty; the token is unused")
+		}
+		return auth.AllowAnonymous{AllowWrite: opts.allowPush}, nil
+	}
+	if opts.allowPush {
+		slog.Warn("-allow-push is ignored while -auth-credentials or -auth-url is set; the authorizer decides every write")
+	}
+
+	var chain auth.Chain
+	if opts.credentialsFile != "" {
+		store, err := basicauth.Load(opts.credentialsFile)
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, store)
+		slog.Info("authorizing HTTP Basic credentials from a local file",
+			"auth_credentials", opts.credentialsFile)
+	}
+	if opts.url != "" {
+		if opts.token == "" {
+			slog.Warn("-auth-url is set without -auth-token; the endpoint must accept unauthenticated callers")
+		}
+		c, err := httpauthz.New(opts.url, httpauthz.Options{
+			Token:          opts.token,
+			Timeout:        opts.timeout,
+			Mode:           opts.mode,
+			ForwardHeaders: opts.forwardHeaders,
+		})
+		if err != nil {
+			return nil, err
+		}
+		chain = append(chain, c)
+		slog.Info("authorizing through a remote HTTP endpoint",
+			"auth_url", opts.url, "auth_mode", string(opts.mode), "auth_timeout", opts.timeout, "auth_token", opts.token != "")
+	}
+	if len(chain) == 1 {
+		return chain[0], nil
+	}
+	return chain, nil
+}
+
+// splitHeaderList turns the comma-separated -auth-forward-headers value into
+// the slice the authorizer takes. An empty value stays nil, which selects the
+// default set.
+func splitHeaderList(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	out := make([]string, 0, 4)
+	for _, part := range strings.Split(raw, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
 
 func main() {
 	flagenv.Parse()
@@ -262,10 +355,33 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Authorization is one seam for every transport, so choosing the
+	// implementation here covers smart HTTP, SSH, LFS, the branch API, and the
+	// webhook settings commands at once. A remote authorizer replaces
+	// -allow-push rather than combining with it.
+	mode, err := httpauthz.ParseMode(*authMode)
+	if err != nil {
+		slog.Error("can't parse -auth-mode", "auth_mode", *authMode, "err", err)
+		os.Exit(1)
+	}
+	authorizer, err := buildAuthorizer(authOptions{
+		credentialsFile: *authCredentials,
+		url:             *authURL,
+		mode:            mode,
+		forwardHeaders:  splitHeaderList(*authForward),
+		token:           *authToken,
+		timeout:         *authTimeout,
+		allowPush:       *allowPush,
+	})
+	if err != nil {
+		slog.Error("can't build the authorizer", "auth_url", *authURL, "err", err)
+		os.Exit(1)
+	}
+
 	d := &daemon{
 		sysFS:       fsys,
 		resolver:    repofs.BucketResolver{Base: tigrisBase{s: base}},
-		authz:       auth.AllowAnonymous{AllowWrite: *allowPush},
+		authz:       authorizer,
 		allowHooks:  *allowHooks,
 		hookTimeout: *hookTimeout,
 		pushes:      newPushLimiter(*maxConcurrentPushes, *pushQueueTimeout),
@@ -325,6 +441,10 @@ func main() {
 		"s3_region", *s3Region,
 		"s3_path_style", s3PathStyleEnabled(),
 		"allow_push", *allowPush,
+		"auth_credentials", *authCredentials,
+		"auth_url", *authURL,
+		"auth_mode", *authMode,
+		"auth_forward_headers", *authForward,
 		"allow_hooks", *allowHooks,
 		"allow_kubernetes", *allowKubernetes,
 		"wasm_commands", d.bins.Names(),

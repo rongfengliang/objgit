@@ -25,6 +25,7 @@ func (d *daemon) handleHTTPWebhookSettings(w http.ResponseWriter, r *http.Reques
 	cred, _ := credFromRequest(r)
 	decision := d.authorize(r.Context(), auth.Request{
 		Repo: ref.Path(), Operation: auth.Admin, Cred: cred, Transport: "http",
+		Header: r.Header,
 	})
 	switch decision {
 	case auth.Allow:

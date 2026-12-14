@@ -37,7 +37,7 @@ Three behaviors live on `*daemon`, so every transport acts the same way:
 | Page                                 | Contents                                                                     |
 | ------------------------------------ | ---------------------------------------------------------------------------- |
 | [transports.md](transports.md)       | Smart HTTP, git://, and SSH. Two protocol points that are easy to get wrong. |
-| [auth.md](auth.md)                   | The one authorization interface that every transport calls.                  |
+| [auth.md](auth.md)                   | The one authorization interface, the local credential store, and the chain.  |
 | [hooks.md](hooks.md)                 | Push hooks, webhook dispatch, live output streaming, and the kefka sandbox.  |
 | [metrics.md](metrics.md)             | Prometheus vectors and the three instrumentation seams.                      |
 | [snapshots.md](snapshots.md)         | erofs images of pushed trees, and the snapshot cache.                        |
@@ -51,5 +51,6 @@ Related documents outside this directory:
   binary layout, the failure modes, and the build order.
 - [../usage/hooks.md](../usage/hooks.md) — how to write a hook script.
 - [../usage/webhooks.md](../usage/webhooks.md) — how to configure and verify push webhooks.
+- [../usage/authz.md](../usage/authz.md) — how to put an HTTP service in front of every authorization decision.
 - [../usage/lfs.md](../usage/lfs.md) — how to use Git LFS against objgitd.
 - `../plans/` — plans for work that is not yet complete.

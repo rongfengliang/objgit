@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/tigrisdata/objgit/internal/auth"
 )
 
 // TestMetricsMuxHealthz covers the health endpoint of the metrics listener.
@@ -136,5 +140,133 @@ func TestCheckStrayArgs(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "-s3-path-style=false") {
 		t.Errorf("error %q does not name the fix", err)
+	}
+}
+
+// TestBuildAuthorizer pins which authorizer each configuration selects and
+// that the two configurable ones are rejected or chained as documented.
+func TestBuildAuthorizer(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("no configuration keeps the built-in authorizer", func(t *testing.T) {
+		tests := []struct {
+			name      string
+			allowPush bool
+			op        auth.Operation
+			want      auth.Decision
+		}{
+			{name: "read always allowed", op: auth.Read, want: auth.Allow},
+			{name: "write needs -allow-push", op: auth.Write, want: auth.Deny},
+			{name: "write allowed with -allow-push", allowPush: true, op: auth.Write, want: auth.Allow},
+			{name: "admin always allowed", op: auth.Admin, want: auth.Allow},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				a, err := buildAuthorizer(authOptions{timeout: time.Second, allowPush: tt.allowPush})
+				if err != nil {
+					t.Fatalf("buildAuthorizer: %v", err)
+				}
+				req := auth.Request{Repo: "acme/widgets", Operation: tt.op, Cred: auth.Anonymous{}, Transport: "http"}
+				if got := a.Authorize(ctx, req); got != tt.want {
+					t.Errorf("Authorize() = %v, want %v", got, tt.want)
+				}
+			})
+		}
+	})
+
+	t.Run("plain http to a remote host is refused", func(t *testing.T) {
+		_, err := buildAuthorizer(authOptions{url: "http://authz.example.com/check", timeout: time.Second})
+		if err == nil {
+			t.Fatal("buildAuthorizer accepted a cleartext remote endpoint")
+		}
+	})
+
+	t.Run("remote url uses the endpoint", func(t *testing.T) {
+		var hits int
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits++
+			if r.Header.Get("X-Objgit-Operation") == "write" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}))
+		t.Cleanup(ts.Close)
+
+		// -allow-push must not matter once a real authorizer is configured.
+		a, err := buildAuthorizer(authOptions{url: ts.URL, timeout: time.Second, allowPush: true})
+		if err != nil {
+			t.Fatalf("buildAuthorizer: %v", err)
+		}
+		read := auth.Request{Repo: "acme/widgets", Operation: auth.Read, Cred: auth.Anonymous{}, Transport: "http"}
+		if got := a.Authorize(ctx, read); got != auth.Allow {
+			t.Errorf("read decision = %v, want %v", got, auth.Allow)
+		}
+		write := auth.Request{Repo: "acme/widgets", Operation: auth.Write, Cred: auth.Anonymous{}, Transport: "http"}
+		if got := a.Authorize(ctx, write); got != auth.Deny {
+			t.Errorf("write decision = %v, want %v", got, auth.Deny)
+		}
+		if hits != 2 {
+			t.Errorf("endpoint hits = %d, want 2", hits)
+		}
+	})
+
+	t.Run("credentials file uses local basic auth", func(t *testing.T) {
+		file := writeCredentialsFile(t, map[string]string{"alice": "hunter2"}, nil)
+		a, err := buildAuthorizer(authOptions{credentialsFile: file, timeout: time.Second})
+		if err != nil {
+			t.Fatalf("buildAuthorizer: %v", err)
+		}
+		good := auth.Request{
+			Repo: "acme/widgets", Operation: auth.Write,
+			Cred: auth.BasicAuth{Username: "alice", Password: "hunter2"}, Transport: "http",
+		}
+		if got := a.Authorize(ctx, good); got != auth.Allow {
+			t.Errorf("valid password = %v, want %v", got, auth.Allow)
+		}
+		bad := auth.Request{
+			Repo: "acme/widgets", Operation: auth.Read,
+			Cred: auth.BasicAuth{Username: "alice", Password: "wrong"}, Transport: "http",
+		}
+		if got := a.Authorize(ctx, bad); got != auth.Unauthenticated {
+			t.Errorf("wrong password = %v, want %v", got, auth.Unauthenticated)
+		}
+	})
+}
+
+// TestBuildAuthorizerRelayMode pins that the default mode forwards the client's
+// Authorization header, which is what makes a plain Basic-protected service
+// usable without any objgit-specific contract.
+func TestBuildAuthorizerRelayMode(t *testing.T) {
+	const wantAuth = "Basic YWxpY2U6aHVudGVyMg==" // alice:hunter2
+
+	var gotAuth, gotRepo string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotRepo = r.Header.Get("X-Objgit-Repo")
+		if gotAuth != wantAuth {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(ts.Close)
+
+	a, err := buildAuthorizer(authOptions{url: ts.URL, timeout: time.Second})
+	if err != nil {
+		t.Fatalf("buildAuthorizer: %v", err)
+	}
+	req := auth.Request{
+		Repo: "acme/widgets", Operation: auth.Read,
+		Cred: auth.BasicAuth{Username: "alice", Password: "hunter2"}, Transport: "http",
+	}
+	if got := a.Authorize(context.Background(), req); got != auth.Allow {
+		t.Errorf("Authorize() = %v, want %v", got, auth.Allow)
+	}
+	if gotAuth != wantAuth {
+		t.Errorf("forwarded Authorization = %q, want %q", gotAuth, wantAuth)
+	}
+	if gotRepo != "acme/widgets" {
+		t.Errorf("forwarded X-Objgit-Repo = %q, want acme/widgets", gotRepo)
 	}
 }

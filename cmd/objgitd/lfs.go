@@ -122,6 +122,7 @@ func (d *daemon) lfsBegin(w http.ResponseWriter, r *http.Request, op auth.Operat
 		Operation: op,
 		Cred:      cred,
 		Transport: "http",
+		Header:    r.Header,
 	})
 	switch decision {
 	case auth.Allow:

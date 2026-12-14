@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"strings"
 	"time"
 
 	"github.com/go-git/go-git/v6/plumbing/transport"
@@ -197,6 +198,7 @@ func (d *daemon) resolve(w http.ResponseWriter, r *http.Request, service string,
 		Operation: op,
 		Cred:      authCred,
 		Transport: "http",
+		Header:    r.Header,
 	})
 	slog.Debug("authorizing smart-http request",
 		"repo", ref.Path(),
@@ -275,14 +277,21 @@ func (fw flushWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// credFromRequest extracts the credential from an HTTP request: HTTP Basic if
-// present, otherwise anonymous. It returns both the auth.Credential for the
-// Authorizer and the repofs.Credential for the filesystem resolver. Neither is
-// validated — the Authorizer owns the user store and the Resolver decides what
-// to do with the credential.
+// credFromRequest extracts the credential from an HTTP request: HTTP Basic or
+// a bearer token if present, otherwise anonymous. It returns both the
+// auth.Credential for the Authorizer and the repofs.Credential for the
+// filesystem resolver. Neither is validated — the Authorizer owns the user
+// store and the Resolver decides what to do with the credential.
+//
+// Bearer is accepted because a token is the normal way to authenticate a
+// non-interactive client, and because git can be pointed at it with
+// http.extraHeader. The git credential prompt itself only ever sends Basic.
 func credFromRequest(r *http.Request) (auth.Credential, repofs.Credential) {
 	if u, p, ok := r.BasicAuth(); ok {
 		return auth.BasicAuth{Username: u, Password: p}, repofs.Credential{Username: u, Password: p}
+	}
+	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		return auth.Bearer{Token: strings.TrimSpace(token)}, repofs.Credential{}
 	}
 	return auth.Anonymous{}, repofs.Credential{}
 }
