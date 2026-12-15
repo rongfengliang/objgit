@@ -1,0 +1,18 @@
+[Unit]
+Description=Objgit Git server
+Documentation=https://github.com/tigrisdata/objgit
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+EnvironmentFile=-/etc/objgitd/objgitd.env
+ExecStart=/usr/local/bin/objgitd $OPTS
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+LimitNOFILE=65535
+[Install]
+WantedBy=multi-user.target

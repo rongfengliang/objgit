@@ -38,3 +38,31 @@ caveats.
 For local development without Tigris, see
 [docs/usage/minio.md](./docs/usage/minio.md), which points the daemon at
 MinIO with the `-s3-*` flags.
+
+### systemd
+
+A systemd unit is available at
+[`deploy/systemd/objgitd.service`](./deploy/systemd/objgitd.service). Install
+the binary, create a dedicated account, then install and configure the unit:
+
+```sh
+sudo install -Dm0755 objgitd /usr/local/bin/objgitd
+sudo groupadd --system objgitd
+sudo useradd --system --gid objgitd --home-dir /nonexistent \
+  --shell /usr/sbin/nologin objgitd
+sudo install -Dm0644 deploy/systemd/objgitd.service \
+  /etc/systemd/system/objgitd.service
+sudo install -Dm0600 deploy/systemd/objgitd.env.example \
+  /etc/objgitd/objgitd.env
+```
+
+Set `BUCKET` and any optional overrides in `/etc/objgitd/objgitd.env`. The unit
+passes those values to objgitd as command-line arguments. Add additional
+environment variables and matching `-flag=${VARIABLE}` entries to `ExecStart`
+when more daemon options are needed, then start the service:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now objgitd
+sudo systemctl status objgitd
+```
